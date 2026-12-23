@@ -92,7 +92,7 @@ def config():
         return {}
 
 
-_roots = {"at": 0.0, "list": [], "seen": set()}
+_roots = {"at": 0.0, "list": [], "inside": [], "seen": set()}
 REG = None   # registry.Registry of the designs ever made (set in main)
 FETCH = fetcher.Fetcher(lambda: styles.target(config(), state_dir()))   # fills the style library from the links of the settings (fetcher.py)
 FETCH_BODY = 16 * 1024   # request body of /__canvas/fetch
@@ -122,10 +122,18 @@ def ctl():
     return _ctl["ctl"]
 
 
-def roots():
-    """Folders we may serve from: the working folders of the hub sessions and the project folders from hub.json. Never a disk root."""
+def files_roots():
+    """The folders of hub.json files.roots (a dict name -> path, or a list of paths), with ~ opened."""
+    raw = (config().get("files") or {}).get("roots")
+    vals = list(raw.values()) if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    return [os.path.expanduser(v) for v in vals if isinstance(v, str) and v.strip()]
+
+
+def roots(inside=False):
+    """Folders we may serve from: the working folders of the hub sessions, the project folders and the Files roots from hub.json. Never a disk
+    root. inside=True: without the Files roots - the folders a design may be moved into."""
     if time.time() - _roots["at"] < ROOTS_TTL:
-        return _roots["list"]
+        return _roots["inside"] if inside else _roots["list"]
     # folders where sessions have been are not forgotten: the journal is not always readable under load - without this, files turned "outside the folders" for 15 s
     found = _roots["seen"]
     try:
@@ -143,8 +151,14 @@ def roots():
         real = os.path.realpath(r)
         if os.path.isdir(real) and os.path.dirname(real) != real:
             out.append(real)
-    _roots.update(at=time.time(), list=sorted(out))
-    return out
+    # the folders the hub's Files page already offers (hub.json files.roots, e.g. Hub tmp / Hub work): a design may be shown from there,
+    # but they are not a place to move designs into (organize gets `inside` without them)
+    shown = []
+    for real in map(os.path.realpath, files_roots()):
+        if os.path.isdir(real) and os.path.dirname(real) != real and real not in out:
+            shown.append(real)
+    _roots.update(at=time.time(), list=sorted(out + shown), inside=sorted(out))
+    return out + shown if not inside else out
 
 
 def work_folders():
@@ -156,7 +170,7 @@ def work_folders():
 
 def organize_ctx():
     """What organize.py needs: the designs we serve, the folders that are never moved whole, the folders anything may go into."""
-    return organize.Ctx(allowed, work_folders(), roots())
+    return organize.Ctx(allowed, work_folders(), roots(inside=True))
 
 
 def move_targets():
@@ -825,7 +839,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body) if self.command != "HEAD" else None
         if url.path == "/__canvas/registry":
             # the designs ever made on this machine (registry.py) with the state of each file: the start screen lists them whatever sessions exist now
-            rows = REG.listing() if REG else []
+            rows = [r for r in (REG.listing() if REG else []) if not layout.archived(r["path"])]   # the archive of past versions is not listed
             out = []
             for r in rows:
                 real = os.path.expanduser(r["path"])
@@ -1127,7 +1141,7 @@ def peer_shot(real, out):
 
 def peer_rows():
     """The designs of this machine that may go to the others: only files we serve (gone and hidden ones are not exported)."""
-    rows = [r for r in (REG.listing() if REG else []) if file_state(os.path.expanduser(r["path"])) == "ok"]
+    rows = [r for r in (REG.listing() if REG else []) if file_state(os.path.expanduser(r["path"])) == "ok" and not layout.archived(r["path"])]
     dirs = peer_dirs()
     homes = peer_homes()
     names = peer_names()
@@ -1261,7 +1275,11 @@ def serve(port=PORT):
     return srv
 
 
-TIDY_AGENT = "designer"       # the session that places the designs layout.py could not place
+TIDY_AGENT = "designer"       # the session that places the designs layout.py could not place, when the hub has no main designer live (the core
+                              # still routes the old name of a renamed one); else the main designer (ctx.main: ux-ui-designer, else designer). One for
+                              # all designers: the list names the author of each, the main designer puts a design of graphic-designer or logo-designer
+                              # into the common designer folder (layout.designer_name), and it is the one of them every hub has. "designer" in the
+                              # "directions" of unclear.json is the token of that common folder (layout.plan), not a session name
 TIDY_AGAIN = 24 * 3600        # s: a design handed over is not handed over again sooner
 
 
@@ -1305,7 +1323,7 @@ def hand_over(unclear, rows, ctx, now=None):
             f"\"designer\" for your own folder) and a short Latin folder name for its task, write {answer} as "
             '{"designs": {"<path>": {"direction": "<direction>", "task": "<folder>"}}} (designs of one task - one folder name) and run: '
             f"{cmd} . It moves them as one action the owner can undo from the start screen; it prints the undo command too. Reply to the owner in one line.")
-    if not tell_session(TIDY_AGENT, text):
+    if not tell_session(getattr(ctx, "main", None) or TIDY_AGENT, text):
         return 0
     for u in todo:
         seen[layout.key(u["path"])] = now
@@ -1345,18 +1363,19 @@ def keep_inputs(deep=False):
 
 
 def keep_marks():
-    """{design key: {sent, liked}}: what the owner got (hub send-file) or liked in Telegram - keep.py never trashes it."""
+    """{design key: {sent, liked}}: what the owner got (hub send-file) or liked in Telegram - keep.py never moves it."""
     return {registry.key_of(r["path"]): {"sent": r.get("sent"), "liked": r.get("liked")} for r in (REG.listing() if REG else []) if r.get("sent") or r.get("liked")}
 
 
 def keep_run(deep=False):
-    """One pass of keep.py: the old versions of the designs to the trash, the old trash out. -> the answer of keep.sweep."""
+    """One pass of keep.py: the old versions of the designs to the archive (light) or the trash (heavy), the old trash out. -> the answer of keep.sweep."""
     paths, extra = keep_inputs(deep)
     return keep.sweep(state_dir(), paths, organize_ctx(), extra_parents=extra, marks=keep_marks())
 
 
 def keep_loop():
-    """At the start of the plugin and when a new design shows up in the registry: the versions beyond the newest four go to the trash
+    """At the start of the plugin and when a new design shows up in the registry: the versions beyond the current one and one past go to the
+    archive beside them (light) or to the trash (heavy)
     (extensions.hub-design.keep_versions: false turns it off)."""
     seen, last = None, 0.0
     while True:
@@ -1370,8 +1389,9 @@ def keep_loop():
             continue
         try:
             res = keep_run(deep=seen is None)
-            if res["deleted"] or res["purged"]["runs"]:
-                print(f"hub-design: versions: {res['deleted']} to the trash ({keep.mb(res['bytes'])} MB), the trash emptied: {res['purged']['runs']}", file=sys.stderr, flush=True)
+            if res["deleted"] or res["archived"] or res["purged"]["runs"]:
+                print(f"hub-design: versions: {res['archived']} to the archive ({keep.mb(res['archive_bytes'])} MB), {res['deleted']} to the trash "
+                      f"({keep.mb(res['trash_bytes'])} MB), the trash emptied: {res['purged']['runs']}", file=sys.stderr, flush=True)
         except Exception as e:
             print(f"hub-design: versions: {e}", file=sys.stderr, flush=True)
         seen, last = now, time.time()
@@ -1391,7 +1411,7 @@ def main():
     if os.environ.get("HUB_STATE_DIR"):   # under a hub: the registry of designs (the journal is read in the background)
         REG = registry.Registry(state_dir())
         threading.Thread(target=registry.run, args=(REG,), daemon=True).start()
-        threading.Thread(target=keep_loop, daemon=True).start()   # old versions of a design to the trash (keep.py)
+        threading.Thread(target=keep_loop, daemon=True).start()   # old versions of a design to the archive or the trash (keep.py)
         threading.Thread(target=prewarm_loop, daemon=True).start()   # every card gets its shot before the owner opens the start screen
         # the designs of this machine for the other machines of the owner (off unless a shared folder is set or found)
         threading.Thread(target=peers.run, args=(peers_root, peer_rows, peer_shot, peer_title, peer_stamp, lambda: REG.ready, peers.EVERY, peer_hub), daemon=True).start()

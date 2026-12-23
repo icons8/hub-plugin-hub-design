@@ -274,6 +274,31 @@ class Server(unittest.TestCase):
             server._roots["at"] = 0
 
 
+    def test_files_roots_of_hub_json_are_served_but_are_not_a_move_target(self):
+        shown = os.path.join(TMP, "files-root")
+        os.makedirs(shown, exist_ok=True)
+        with open(os.path.join(shown, "a.html"), "w") as f:
+            f.write("<p>a</p>")
+        base = os.path.join(os.path.realpath(OUT), "x.html")
+        cfg = os.environ["HUB_CONFIG"]
+        with open(cfg, encoding="utf-8") as f:
+            keep = f.read()
+        try:
+            for roots in ({"Hub tmp": shown, "Disk": os.path.splitdrive(shown)[0] + os.sep}, [shown]):
+                with open(cfg, "w", encoding="utf-8") as f:
+                    json.dump({**json.loads(keep), "files": {"roots": roots}}, f)
+                server._roots["at"] = 0
+                self.assertEqual(self.get(self.url(os.path.join(os.path.realpath(shown), "a.html")))[0].status, 200)
+                self.assertEqual(self.get(self.url(base))[0].status, 404)   # the neighbour folder is still outside
+                self.assertIn(os.path.realpath(shown), server.roots())
+                self.assertNotIn(os.path.splitdrive(os.path.realpath(shown))[0] + os.sep, server.roots())   # a disk root is never opened
+                self.assertNotIn(os.path.realpath(shown), server.organize_ctx().inside)
+                self.assertNotIn(os.path.realpath(shown), server.work_folders())
+        finally:
+            with open(cfg, "w", encoding="utf-8") as f:
+                f.write(keep)
+            server._roots["at"] = 0
+
     def size_file(self, name, text):
         path = os.path.join(os.path.realpath(SITE), name)
         with open(path, "w", encoding="utf-8") as f:
@@ -1345,7 +1370,7 @@ class Select(unittest.TestCase):
         self.assertEqual(r.status, 400)
         self.assertTrue(os.path.isfile(self.page))
 
-    def tidy_world(self):
+    def tidy_world(self, designer="designer"):
         """Two designs in the designer's folder: one of a task of a direction (it can be placed), one with no task (it cannot). The layout reads these, not the hub."""
         import layout
         base = os.path.join(OUT, "tidy")
@@ -1360,9 +1385,9 @@ class Select(unittest.TestCase):
             with open(f, "w", encoding="utf-8") as h:
                 h.write("<p>x</p>")
             os.utime(f, (1, 1))
-        ctx = layout.Ctx([{"key": ads, "cwd": ads, "label": "ads-bruno", "names": ["ads-bruno"]}], {"designer": home},
-                         {"d1": {"title": "Black Friday poster", "by": "ads-bruno", "who": "designer"}})
-        rows = [{"path": a, "session": "designer", "task": "d1"}, {"path": b, "session": "designer", "task": ""}]
+        ctx = layout.Ctx([{"key": ads, "cwd": ads, "label": "ads-bruno", "names": ["ads-bruno"]}], {designer: home},
+                         {"d1": {"title": "Black Friday poster", "by": "ads-bruno", "who": designer}})
+        rows = [{"path": a, "session": designer, "task": "d1"}, {"path": b, "session": designer, "task": ""}]
         old = (layout.gather, server.tell_session)
         sent = []
         layout.gather = lambda state: (rows, ctx, [])
@@ -1388,6 +1413,12 @@ class Select(unittest.TestCase):
         r, back = self.call("undo", {"id": d["id"]})
         self.assertEqual((r.status, back["restored"]), (200, 1))
         self.assertTrue(os.path.isfile(a))
+
+    def test_a_hub_with_the_ux_ui_designer_hands_the_rest_to_it(self):
+        a, b, ads, sent = self.tidy_world("ux-ui-designer")
+        r, d = self.call("tidy", {})
+        self.assertEqual((r.status, len(d["moved"]), d["asked"]), (200, 1, 1))
+        self.assertEqual([s for s, _ in sent], ["ux-ui-designer"])
 
     def test_a_second_press_does_not_ask_the_designer_again_and_a_foreign_origin_is_refused(self):
         a, b, ads, sent = self.tidy_world()

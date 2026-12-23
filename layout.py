@@ -42,6 +42,7 @@ import registry
 HTML = (".html", ".htm")
 KINDS = HTML + (".pdf",)
 INDEX = "index.html"
+ARCHIVE = "_archive"   # the past versions of a design kept beside it (keep.py): never a design of the start screen, never sorted
 COPY_OF = re.compile(r"^(?P<stem>.+)\.r(?P<n>\d+)(?P<ext>\.html?)$", re.I)
 SLUG_MAX = 32
 SLUG_WORDS = 4
@@ -77,36 +78,46 @@ def under(path, folder):
     return p[len(f) + 1:] if f and p.startswith(f + "/") else None
 
 
+def archived(path):
+    """A file in the archive of past versions (keep.py puts them into <folder>/_archive/)."""
+    return ARCHIVE in key(path).split("/")
+
+
 def kind_ok(path):
     return str(path).lower().endswith(KINDS)
 
 
 # --- the context: directions, the designer's folder, tasks ---------------------------------------------------------------------------------
 class Ctx:
-    """dirs: [{key, cwd, label, names}]; designers: {session name: cwd} of the designer sessions; tasks: {id: {title, by, who}}."""
+    """dirs: [{key, cwd, label, names}]; designers: {session name: cwd} of the designer sessions; tasks: {id: {title, by, who}};
+    live: the names of the designer sessions that are not removed (None - all of designers). main - the main designer (peers.main_designer: ux-ui-designer,
+    else designer), home - its folder."""
 
-    def __init__(self, dirs=(), designers=None, tasks=None):
+    def __init__(self, dirs=(), designers=None, tasks=None, live=None):
         self.dirs = [dict(d) for d in dirs]
         self.designers = dict(designers or {})
         self.tasks = dict(tasks or {})
-        self.home = self.designers.get("designer") or next(iter(self.designers.values()), None)
+        self.main = peers.main_designer(self.designers if live is None else [n for n in live if n in self.designers])
+        self.home = self.designers.get(self.main) or next(iter(self.designers.values()), None)
         self.pairs = [(d["key"], d["label"]) for d in self.dirs]
         self.names = {d["key"]: list(d["names"]) for d in self.dirs}
 
     @classmethod
     def from_sessions(cls, sessions, directions, tasks=None):
         by = {}
-        designers = {}
+        designers, live = {}, []
         for s in sessions or []:
             if not isinstance(s, dict) or not s.get("cwd") or s.get("kind") == "hub":
                 continue
             if designer_name(s.get("name")):
                 designers[s["name"]] = s["cwd"]
+                if s.get("state") != "removed":
+                    live.append(s["name"])
             if s.get("name") in (directions or ()) or s.get("role") == "worker":
                 d = by.setdefault(peers._key(s["cwd"]), {"key": peers._key(s["cwd"]), "cwd": s["cwd"], "names": []})
                 d["names"].append(s.get("name") or "")
         dirs = [{**d, "label": d["names"][0] if len(d["names"]) == 1 else (d["key"].rsplit("/", 1)[-1] or d["names"][0])} for d in by.values()]
-        return cls(dirs, designers, tasks)
+        return cls(dirs, designers, tasks, live)
 
     def by_label(self, label):
         hits = [d for d in self.dirs if d["label"] == label]
@@ -116,10 +127,13 @@ class Ctx:
         return next((d for d in self.dirs if name and name in d["names"]), None)
 
 
+DESIGNERS = ("ux-ui-designer", "designer", "graphic-designer", "logo-designer")   # UX/UI (new and old name), banners and covers, marks: their designs share the designer's folder
+
+
 def designer_name(name):
-    """The designer and its helpers: designer, designer-<x> (its executors), hd-edits-<n> (the edit lane of Hub Design)."""
+    """A designer and its helpers: designer, graphic-designer, logo-designer, <one of them>-<x> (its executors), hd-edits-<n> (the edit lane)."""
     n = str(name or "")
-    return n == "designer" or n.startswith(("designer-", "hd-edits"))
+    return n in DESIGNERS or n.startswith(tuple(d + "-" for d in DESIGNERS) + ("hd-edits",))
 
 
 def direction_of(row, ctx):
@@ -222,7 +236,7 @@ def plan(rows, ctx, extra=(), forced=None):
     seen, items = set(), []
     for r in rows:
         p = os.path.expanduser(str(r.get("path") or ""))
-        if not p or not kind_ok(p) or key(p) in seen or not os.path.isfile(p):
+        if not p or not kind_ok(p) or key(p) in seen or not os.path.isfile(p) or archived(p):
             continue
         seen.add(key(p))
         items.append({**r, "path": p})
@@ -570,7 +584,7 @@ def scan(folders, depth=SCAN_DEPTH):
             continue
         base = top.rstrip(os.sep).count(os.sep)
         for here, subs, files in os.walk(top):
-            subs[:] = [s for s in subs if not s.startswith(".") and s not in registry.SKIP_PARTS and s not in ("node_modules", "assets", "fonts")]
+            subs[:] = [s for s in subs if not s.startswith(".") and s not in registry.SKIP_PARTS and s not in ("node_modules", "assets", "fonts", ARCHIVE)]
             if here.count(os.sep) - base >= depth:
                 subs[:] = []
             out += [os.path.join(here, f) for f in files if f.lower().endswith(KINDS) and not f.startswith(".")]

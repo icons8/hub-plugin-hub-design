@@ -82,7 +82,8 @@ class Scripts(unittest.TestCase):
     def test_composer_button_and_sidebar_contract(self):
         # the palette button in the input (the composer.tools slot) and the hide-sidebar contract: hide on entering the view, bring back on leaving
         main = read("main.js")
-        self.assertIn('hub.addSlot("composer.tools"', main)
+        self.assertIn('const TOOLS = "composer.tools", ABOVE = "session.composer"', main)   # next to Send where the core has the slot, else above the input
+        self.assertIn("hub.addSlot(slot, {", main)
         self.assertIn("hub-sidebar", main)
         self.assertIn('by: "hub-design"', main)
         self.assertIn("show() { P.shown = true; sidebar(true);", main)
@@ -98,8 +99,9 @@ class Scripts(unittest.TestCase):
         self.assertIn("sendOne(", main)                             # "Send" in the comment window goes straight to the author
         self.assertIn("/api/inject", main)                          # "Send now", as in the hub chat
         self.assertIn("close()", main)                              # the close button
-        self.assertEqual(main.count("|| DEFAULT_SESSION;"), 1)       # no author: not silently "designer", the owner picks; "designer" by default only on the start screen (a new file)
-        self.assertIn("if (home()) return P.homeWho || (P.preset && P.preset.to) || DEFAULT_SESSION;", main)
+        self.assertEqual(main.count("|| DEFAULT_SESSION;"), 1)       # only in mainSession: the main designer, the old name before the snapshot
+        self.assertEqual(main.count("|| mainSession();"), 0)         # no author: not silently the designer, the owner picks
+        self.assertIn("if (home()) return P.homeWho || (kind && kind !== DEFAULT_SESSION ? kind : mainSession());", main)   # the designer by default only on the start screen (a new file)
         self.assertIn("/api/history", main)                         # the design's Write behind the feed tail is looked up in the history
         self.assertIn("fitHeight(frame.w, frame.h, rep, st)", main)  # the frame is as tall as the design, checked in the frame it set (a design that follows its window keeps the screen height)
         self.assertLess(main.index("const recipient = "), main.index("const app = {"))   # app reads recipient at module load (0.4.1 without a view)
@@ -138,7 +140,8 @@ class Scripts(unittest.TestCase):
         self.assertIn('"Exit Hub Design"', main)
         self.assertIn("exitTarget(P.session", main)
         self.assertIn("removeFrame(path, true)", main)                   # closing a design does not erase the comment drafts
-        self.assertIn(".hd-exit{position:absolute;right:var(--space-3);bottom:var(--space-3)", read("style.css"))
+        self.assertIn(".hd-exit{flex:none;height:32px", read("style.css"))   # 0.47.0: a quiet button in the head of the chat
+        self.assertIn("top.append(exitB, homeBtn, closeLeft, fold)", main)  # the first on the left of the chat head (0.47.1: the phone fold last)
 
     def test_needed_specialists_060(self):
         # 0.6.0: the needed specialists are not in the hub: an "Install" banner (a request to the hub from the owner), wait by the snapshot, a quiet line for animator

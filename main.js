@@ -7,7 +7,7 @@ import { ASK_TTL, basedOnText, newDesignPrefix, PROPS, SWATCHES, inkOn, canvasPo
   goneText, foldChange, createSteps, hasEffect, htmlAuthored, htmlPaths, mergeAuthors, KNOWN_MAX, hubName, installText, isGone, lacking, mergeTimeline, message, nextSpot, recentHtml, recipientOf, whoGets, editsTo, searchOrder, selectedLine, timelineQuery, toolMode, windowHeight, fitHeight, autoSig, createAuto, pageMarks, transientFail, retryWait,
   describeTweak, directionDirs, dirKeyOf, saveDirOf, saveLine, isProjectKey, projectOfKey, projectDir, taskLine, normTweaks, withProbe, ownColor, toHex, isBuiltin, BUILTINS, builtinShow, builtinValue, tweakApply, tweakBase, tweakEffect, tweakValue, wroteAt, writable, markWritten, markUnwritten } from "./lib.js";
 import { createCanvas } from "./canvas.js";
-import { designLink, designPathOf, spread, styleLine, waitFresh, moveAll, handoffHome } from "./lib.js";
+import { designLink, designPathOf, spread, styleLine, waitFresh, moveAll, handoffHome, mainDesigner } from "./lib.js";
 import { chosen, createStyles, t as ts } from "./styles.js";
 import { mountCards } from "./card.js";
 import { createDashboard, createNeed, isStub, keyed, stubText } from "./dashboard.js";
@@ -16,6 +16,11 @@ import { createFirstRun } from "./firstrun.js";
 import { createLaneAsk, withLane } from "./lane.js";
 import { CANVAS_ICONS as CI } from "./icons.js";
 import { currentLang, makeT, setLangSource } from "./i18n.js";
+import { fieldHolder } from "./fieldrow.js";
+// where the palette button goes: next to "Send" (composer.tools, a slot of this hub's build) or, on a core without it (the shared
+// release), session.composer, from where fieldrow.js puts it into the field's row before the mic
+const TOOLS = "composer.tools", ABOVE = "session.composer";
+const SLOTS = await import("/static/js/ext.js").then((m) => m.SLOTS || {}, () => ({}));
 // writes only on a change: paint() runs on every snapshot of the hub, and a text written again is a new node and a new layout
 const setText = (n, v) => { if (n.textContent !== v) n.textContent = v; };
 const setHidden = (n, v) => { if (n.hidden !== v) n.hidden = v; };
@@ -27,7 +32,6 @@ const STR = {
     subtitle: "canvas, pins and edits for the designer",
     open_in: "Open in Hub Design: the conversation and typed text come along",
     local_only: "Hub Design works only on this computer: open the hub via localhost",
-    no_proc: "No answer from Hub Design at {origin}. Restart the plugin: hub restart ext:{id}",
     write_fail: "The edits did not reach the file. They will be sent to the designer as text.",
     not_sent: "Not sent: {err}",
     pdf_fail: "Could not make the PDF: {why}",
@@ -40,7 +44,8 @@ const STR = {
     tab_comments_n: "Comments {n}",
     add_design: "Add a design",
     add_html: "Add an HTML file to the canvas",
-    placeholder: "Describe what to change…",
+    placeholder: "Write what you need",
+    chat_sending: "Sending. Waiting for the hub to confirm…",
     who_title: "Send the edits to",
     select_down: "The design service does not answer",
     exit: "Exit Hub Design", exit_title: "Exit Hub Design: back to the chat with {name}",
@@ -52,7 +57,7 @@ const STR = {
     q_now: "Send now",
     q_remove: "Remove",
     props_hint: "Select an element on the canvas to change its color and styles",
-    close_chat: "Hide chat", close_props: "Hide properties", props_title: "Properties",
+    close_chat: "Hide chat", open_chat: "Open chat", close_props: "Hide properties", props_title: "Properties",
     colors: "Color",
     font_colors: "Text colors",
     recolor_title: "Recolor all the text of this color in the design",
@@ -88,7 +93,6 @@ const STR = {
     subtitle: "холст, пины и правки дизайнеру",
     open_in: "Открыть в Hub Design: разговор и набранный текст перенесутся",
     local_only: "Hub Design работает только на этом компьютере: откройте хаб по localhost",
-    no_proc: "Нет ответа от Hub Design на {origin}. Перезапустите плагин: hub restart ext:{id}",
     write_fail: "Правки не записались в файл. Они отправятся дизайнеру текстом.",
     not_sent: "Не отправлено: {err}",
     pdf_fail: "Не удалось сделать PDF: {why}",
@@ -101,7 +105,8 @@ const STR = {
     tab_comments_n: "Комментарии {n}",
     add_design: "Добавить макет",
     add_html: "Добавить HTML на холст",
-    placeholder: "Опишите, что нужно изменить…",
+    placeholder: "Напиши, что нужно",
+    chat_sending: "Отправляем. Ждём подтверждения хаба…",
     who_title: "Кому отправлять правки",
     select_down: "Сервис макетов не отвечает",
     exit: "Выйти из Hub Design", exit_title: "Выйти из Hub Design в чат: {name}",
@@ -113,7 +118,7 @@ const STR = {
     q_now: "Отправить сейчас",
     q_remove: "Убрать",
     props_hint: "Выберите элемент на холсте, чтобы поменять цвет и стили",
-    close_chat: "Скрыть чат", close_props: "Скрыть свойства", props_title: "Свойства",
+    close_chat: "Скрыть чат", open_chat: "Открыть чат", close_props: "Скрыть свойства", props_title: "Свойства",
     colors: "Цвет",
     font_colors: "Цвета шрифтов",
     recolor_title: "Перекрасить весь текст этого цвета в макете",
@@ -149,21 +154,29 @@ const STR = {
 const tr = makeT(STR);
 const ID = "hub-design";
 const STORE = "hub-design:";
+const CHAT_DRAFT = STORE + "chat-draft";
+const CHAT_SENDS = STORE + "chat-sends";
 const OLD_STORE = "design-canvas:";   // keys before 0.2.0 (the plugin was called design-canvas): picked up once
-const DEFAULT_SESSION = "designer";
+const DEFAULT_SESSION = "designer";   // before the snapshot comes and on a hub with no main designer (the core still routes the old name of a renamed one)
 const HOLD = "Hub Design";
 const PROP_LIST = [...new Set(PROPS.flatMap((g) => g.rows.flat().map((f) => f.p)))];
 
 let hub = null;
 let ui = null;        // the view's nodes, they live between snapshots
+let chatRevision = 0;
+let restoredChatTo = "";
+let sendingChat = 0;
 const specs = new Map();   // file → {list: parsed tweaks of the design, base: {key: original value}}
 const eps = new Map();   // frame → {id, path, iframe, ready}: every frame has its own agent.js
 const P = {
-  session: DEFAULT_SESSION, tab: "chat", tool: "select", shapes: { pencil: "free", shape: "rect" }, propsOpen: false, propsUser: true, leftOpen: true,
+  session: DEFAULT_SESSION, tab: "chat", tool: "select", shapes: { pencil: "free", shape: "rect" }, propsOpen: false, propsUser: true, leftOpen: true, fold: true, load: "",
   frames: [], focus: "", pins: [], changes: [], drawings: [], notes: [], tweaks: [], errs: [], writers: {}, round: 1, seq: 0, cv: { x: 56, y: 84, k: 1, auto: true },
   alive: null, items: [], rev: -1, epoch: null, busy: false, note: "", sel: null, hist: {}, colors: {}, lastEdit: "", shown: false, handoff: null, autoTries: 0,
   authors: [], known: [], histSeq: {}, histAt: 0, opened: {}, have: {}, times: {}, ok: new Set(), hubs: new Set(), registry: [], tasks: [], regAt: 0, peers: [], peersAt: 0, peersSig: "", regAuthors: [], regReady: false, picked: {}, found: {}, pinned: null, home: true, preset: null, asked: {}, homeWho: null, back: "", openFrom: null, sent: 0, origin: "", originNew: false, style: null,
 };
+
+// the main designer among the hub's live sessions: ux-ui-designer, else designer (mainDesigner of lib.js, the same rule as peers.main_designer)
+const mainSession = () => mainDesigner([...P.ok]) || DEFAULT_SESSION;
 
 globalThis.__hubDesign = () => P;   // for checks in the sandbox: the batch and the view state
 
@@ -182,7 +195,7 @@ export default function register(h) {
   addEventListener("message", onFrame);
   // the settings tab "Hub Design: styles": a pasted link is downloaded into the local style library (fetcher.py of the plugin process)
   // the task for the designer (previews of the styles that came without one) goes through the hub like the "Install" button
-  const askDesigner = (text) => hub.post("/api/send", { session: "designer", text, action: true });
+  const askDesigner = (text) => hub.post("/api/send", { session: mainSession(), text, action: true });
   // the question of the first start (what is preinstalled, how long and how much the download takes): a card over the page until it is answered; in Telegram too
   const first = createFirstRun({ hub, base: origin, local, agents: () => lackNow().filter((n) => n.need === "required"), install });
   document.body.append(first.node);
@@ -190,7 +203,7 @@ export default function register(h) {
   const fetchUi = createFetchUi({ hub, base: origin, local, onAdded: () => { if (ui) ui.st.refresh(); }, onAgain: () => first.refresh(), ask: askDesigner });
   hub.addSettings({ id: "styles", title: tf("title"), render: (root) => fetchUi.render(root) });
   // cards of designs, documents and presentations in the chat feed of any session; a click on a card opens the file here
-  mountCards({ origin, local, open: openFile, link: (path) => designLink(location.origin + location.pathname, abs(path)), files: filesUrl, lang: () => hub.lang, abs, session: () => decodeURIComponent((location.hash.match(/^#\/s\/([^/?]+)/) || [])[1] || "") });
+  mountCards({ origin, local, open: openFile, link: (path) => designLink(location.origin + location.pathname, abs(path)), files: filesUrl, page: pageUrl, lang: () => hub.lang, abs, session: () => decodeURIComponent((location.hash.match(/^#\/s\/([^/?]+)/) || [])[1] || "") });
   // the address before Hub Design: "✕" returns there (none — to the home page)
   let prev = location.hash;
   addEventListener("hashchange", (e) => {
@@ -209,21 +222,26 @@ export default function register(h) {
     id: ID, title: "Hub Design", subtitle: tr("subtitle"), icon: "icon.svg", full: true,
     render, show() { P.shown = true; sidebar(true); hold(); fromAddress(); ping(); }, hide() { P.shown = false; P.openFrom = null; sidebar(false); hold(); },
   });
-  // a palette button in the session input (the composer.tools slot — an addition of this hub): open Hub Design with this conversation
+  // a palette button in the session input: open Hub Design with this conversation. Next to "Send" where the core has the composer.tools
+  // slot (this hub's build), else session.composer (every core) draws it into the field's row before the mic
   if (typeof hub.addSlot === "function") {
-    hub.addSlot("composer.tools", {
+    const slot = hub.capabilities?.composerTools === 1 || SLOTS[TOOLS] ? TOOLS : ABOVE;
+    hub.addSlot(slot, {
       id: "design",
       render(root, snap, ctx) {
         root.__ctx = ctx;
-        if (!ctx.session) return root.replaceChildren();   // not a session chat (Hub Design's own input, forms)
-        if (root.firstChild) { root.firstChild.title = tr("open_in"); root.firstChild.setAttribute("aria-label", tr("open_in")); return; }
+        if (!ctx?.session) { root.__fieldHolder?.replaceChildren(); return root.replaceChildren(); }   // not a session chat (Hub Design's own input, forms)
+        if (slot === ABOVE) root.classList.add("hd-above");
+        // the shared core: the button stands in the field's row before the mic (fieldrow.js), not in a card above the field
+        const box = slot === ABOVE ? fieldHolder(root, { cls: "hd-in-field", order: 20 }) : root;
+        if (box.firstChild) { box.firstChild.title = tr("open_in"); box.firstChild.setAttribute("aria-label", tr("open_in")); return; }
         const b = hub.el("button", "btn round quiet hd-palette");
         b.type = "button";
         b.title = tr("open_in");
         b.setAttribute("aria-label", b.title);
         b.innerHTML = '<span class="hd-pi" aria-hidden="true"></span>';   // one-color mask icon: style.css
         b.addEventListener("click", () => handoff(root));
-        root.append(b);
+        box.append(b);
       },
     });
   }
@@ -236,10 +254,10 @@ const PALETTE = '<svg viewBox="0 0 24 24" class="icon" fill="currentColor" aria-
 function handoff(root) {
   const ctx = root.__ctx;
   if (!ctx?.session) return;
-  const ta = root.closest("form")?.querySelector("textarea");
+  const form = root.closest("form") || root.closest(".dock-inner")?.querySelector("form.composer");   // above the input the slot is outside the form
+  const ta = form?.querySelector("textarea");
   const text = ta ? ta.value : "";
-  P.handoff = { session: ctx.session.name, text };
-  if (ta && text) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  P.handoff = { session: ctx.session.name, text, source: ta };
   hub.go(ID);
   // the view could be already open and hidden — show() picks up the handoff itself; if it is open now — pick it up here
   setTimeout(applyHandoff, 0);
@@ -261,8 +279,14 @@ function applyHandoff() {
   P.openFrom = { session: h.session, ts: Date.now() / 1000 };   // open this session's last design on the canvas if it has one (while it is not in the list — wait for the feeds)
   const ta = ui.input.node.querySelector("textarea");
   if (ta && h.text) {
-    ta.value = ta.value ? ta.value + "\n" + h.text : h.text;
+    const text = ta.value ? ta.value + "\n" + h.text : h.text;
+    const saved = !isStub(text) && saveChatDraft(text);
+    ta.value = text;
     ta.dispatchEvent(new Event("input", { bubbles: true }));
+    if (saved && h.source?.value === h.text) {
+      h.source.value = "";
+      h.source.dispatchEvent(new Event("input", { bubbles: true }));
+    }
   }
   save();
   openFromSession();
@@ -289,6 +313,68 @@ function save() {
   localStorage.setItem(STORE + "board", JSON.stringify({ frames: P.frames, pins: P.pins, changes: P.changes, drawings: P.drawings, notes: P.notes, tweaks: P.tweaks, errs: P.errs, writers: P.writers,
     round: P.round, cv: P.cv, shapes: P.shapes, picked: P.picked, found: P.found, opened: P.opened }));
   hold();
+}
+
+function saveChatDraft(text) {
+  try {
+    if (text && !isStub(text)) localStorage.setItem(CHAT_DRAFT, JSON.stringify({ text, to: P.session }));
+    else { localStorage.removeItem(CHAT_DRAFT); restoredChatTo = ""; }
+    return true;
+  } catch { return false; }
+}
+
+function loadChatDraft() {
+  let draft;
+  try { draft = JSON.parse(localStorage.getItem(CHAT_DRAFT) || "null"); } catch { return; }
+  if (typeof draft?.text !== "string" || !draft.text) return;
+  restoredChatTo = typeof draft.to === "string" ? draft.to : "";
+  setSession(restoredChatTo);
+  const field = ui.input.node.querySelector("textarea");
+  field.value = draft.text;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function paintChatStatus() {
+  setText(ui.sendStatus, sendingChat ? tr("chat_sending") : "");
+  setHidden(ui.sendStatus, !sendingChat);
+}
+
+function recentChatSends() {
+  try {
+    const cutoff = Date.now() - 86400000;   // the hub remembers accepted ids for a day
+    const sends = JSON.parse(localStorage.getItem(CHAT_SENDS) || "[]");
+    return sends.filter((send) => send.at > cutoff);
+  } catch { return []; }
+}
+
+function saveChatSends(sends) {
+  try {
+    if (sends.length) localStorage.setItem(CHAT_SENDS, JSON.stringify(sends));
+    else localStorage.removeItem(CHAT_SENDS);
+  } catch { /* the composer can still retry in this tab */ }
+}
+
+async function sendChatDraft(body) {
+  const revision = chatRevision;
+  const routed = home() ? body : withLane(body, laneFile([...P.pins.filter((x) => x.state === "draft"), ...draftChanges(), ...draftDrawings()]));
+  const { client_id, ...message } = routed;
+  const key = JSON.stringify(message);
+  const sends = recentChatSends();
+  const previous = sends.find((send) => send.key === key);
+  const id = previous?.id || client_id;
+  // Retrying the same draft after losing the receipt must keep the original client id.
+  if (!previous) saveChatSends([...sends.slice(-7), { key, id, at: Date.now() }]);
+  sendingChat++;
+  paintChatStatus();
+  try {
+    const result = await hub.send({ ...message, client_id: id });
+    if (result.ok || result.receipt === "refused") saveChatSends(recentChatSends().filter((send) => send.id !== id));
+    if (result.ok && chatRevision === revision) saveChatDraft(ui.input.node.querySelector("textarea").value);
+    return result;
+  } finally {
+    sendingChat--;
+    paintChatStatus();
+  }
 }
 // designs found earlier (feeds and history): the feed tail forgets them, the dashboard must not
 function loadKnown() {
@@ -418,7 +504,7 @@ function taskSaveLine() {
 }
 // the working folder of the designer: a design without a direction goes into <it>/<task>/
 function designerHome() {
-  const s = ((hub.snapshot() || {}).sessions || []).find((x) => x && x.name === "designer");
+  const s = ((hub.snapshot() || {}).sessions || []).find((x) => x && x.name === mainSession());
   return (s && s.cwd) || "";
 }
 const withSave = (text) => { const l = taskSaveLine() || saveLine(saveFolder(), designerHome()); return l ? text + "\n\n" + l : text; };
@@ -427,6 +513,15 @@ const withSave = (text) => { const l = taskSaveLine() || saveLine(saveFolder(), 
 const filesUrl = (path) => {
   const s = decodeURIComponent((location.hash.match(/^#\/s\/([^/?]+)/) || [])[1] || "");
   return `${location.protocol}//${location.hostname}:${(hub.snapshot() || {}).files_port || 8788}/open?path=${encodeURIComponent(abs(path))}` + (s ? `&session=${encodeURIComponent(s)}` : "");
+};
+
+// "Open" on a card: the page itself in its own tab, full screen, as on disk (raw: no canvas agent), from the plugin process - it opens a design
+// wherever the card shows one. The hub's Files would wrap it in its window and refuses a file outside the project folders (on Windows: on another
+// disk than the hub's own). A video, a PDF and an SVG get the player; a presentation is no page: the hub's Files as before
+const pageUrl = (path) => {
+  const kind = cardKind(path);
+  if (kind === "pptx") return filesUrl(path);
+  return fileUrl(origin(), abs(path)) + (kind === "design" ? "?raw=1" : "?player=1&v=1");
 };
 
 // a link to a design (#/x/hub-design?open=<path>, designLink in lib.js): the file goes on the canvas like a click on a card, and the request is taken
@@ -453,16 +548,52 @@ function applyOpen() {
   addFrame(path, true, true);
 }
 
+// the process did not answer, or answered with an error (it restarts, it is busy): Hub Design looks again by itself while it is open,
+// so the previews and the files come back without a reload or a click; one look at a time, sooner first
+const HEAL = [2000, 5000, 10000];
+let healTimer = null, healTry = 0;
+function heal() {
+  if (healTimer || !P.shown) return;
+  healTimer = setTimeout(() => { healTimer = null; ping(); }, HEAL[Math.min(healTry++, HEAL.length - 1)]);
+}
+// P.load - how the designs come from the process, for the gallery (dashboard loadLine): "" - in order, "slow" - asked and waits longer
+// than usual, "error" - answered with an error, "timeout" - did not answer. Once it failed, the looks by itself keep the line as it is
+// (no flicker back to "slow"); Retry starts it afresh
+const SLOW_MS = 2000, PING_MS = 5000, HAVE_MS = 15000;
+let slowTimer = null;
+function asking() {
+  if (slowTimer || P.load) return;
+  slowTimer = setTimeout(() => { slowTimer = null; if (!P.load) { P.load = "slow"; paint(); } }, SLOW_MS);
+}
+function loaded(state) {
+  clearTimeout(slowTimer);
+  slowTimer = null;
+  if (P.load !== state) { P.load = state; paint(); }
+}
+function retryLoad() {
+  clearTimeout(healTimer);
+  healTimer = null;
+  healTry = 0;
+  P.load = "";
+  paint();
+  ping();
+}
+const timeout = (ms) => (AbortSignal.timeout ? { signal: AbortSignal.timeout(ms) } : {});
 async function ping() {
   const was = P.alive;
   if (!local()) { P.alive = false; P.note = tr("local_only"); return paint(); }
+  asking();
   try {
-    await fetch(origin() + "/__canvas/ping", { mode: "no-cors", cache: "no-store" });
+    // a process that takes the connection and never answers is not alive either
+    await fetch(origin() + "/__canvas/ping", { mode: "no-cors", cache: "no-store", ...timeout(PING_MS) });
     P.alive = true;
     P.note = "";
   } catch {
     P.alive = false;
-    P.note = tr("no_proc", { origin: origin(), id: ID });
+    // what to do about it is for the log, not for a person: the gallery says it in words and has Retry, a design says it in its frame
+    console.warn(`Hub Design: no answer at ${origin()}; restart the plugin: hub restart ext:${ID}`);
+    loaded("timeout");
+    heal();
   }
   paint();
   if (P.alive) { verifyAll(); if (ui) ui.st.probe(); }
@@ -478,16 +609,23 @@ async function verify(paths, force = false) {
   if (P.alive !== true || !local()) return;
   const want = [...new Set(paths.map(abs).filter(Boolean))].filter((p) => force || !(p in P.have));
   let changed = false;
+  if (want.length) asking();
   for (let i = 0; i < want.length; i += 40) {
     const part = want.slice(i, i + 40);
-    let r = null;
+    let r = null, fail = "error";
     try {
-      const res = await fetch(origin() + "/__canvas/have?" + new URLSearchParams(part.map((p) => ["path", p])), { cache: "no-store" });
+      const res = await fetch(origin() + "/__canvas/have?" + new URLSearchParams(part.map((p) => ["path", p])), { cache: "no-store", ...timeout(HAVE_MS) });
       r = res.ok ? await res.json() : null;
-    } catch { /* the process does not answer — ping will show it */ }
-    if (!r) return;
+    } catch (e) {
+      // the ping has just answered: a refused request now is an answer the page cannot read (an error without CORS), not silence;
+      // silence is the request cut by its timeout. A process that died meanwhile — the next ping says "timeout"
+      if (e?.name === "TimeoutError" || e?.name === "AbortError") fail = "timeout";
+    }
+    if (!r) { loaded(fail); heal(); return; }
     for (const p of part) if (r[p] && P.have[p] !== r[p]) { P.have[p] = r[p]; changed = true; }
   }
+  healTry = 0;
+  if (want.length || force) loaded("");
   if (changed) paint();
   // every asked path, not only the new ones: a failed or unanswered /times call left the card without a shot for good
   loadTimes([...new Set(paths.map(abs).filter(Boolean))].filter((p) => P.have[p] === "ok" && !P.times[p]));
@@ -1150,7 +1288,7 @@ async function sendOne(pin) {
 const laneFile = (items) => (items.find((x) => x && x.file) || {}).file || P.lastEdit || P.focus || "";
 const autoItems = () => ({ changes: draftChanges().filter(hasEffect), tweaks: draftTweaks(), drawings: draftDrawings() });
 const auto = createAuto({ fire: () => autoSend() });
-const autoTo = (file) => (P.pinned && P.pinned.focus === P.focus ? P.session : editsTo(file, authorOf, P.session, P.ok, DEFAULT_SESSION));   // picked by hand in the recipient selector wins; else the author
+const autoTo = (file) => (P.pinned && P.pinned.focus === P.focus ? P.session : editsTo(file, authorOf, P.session, P.ok, mainSession()));   // picked by hand in the recipient selector wins; else the author
 async function autoSend() {
   if (P.busy) return auto.retry(1000);
   const sig = auto.sig();
@@ -1186,7 +1324,7 @@ const authorOf = (file) => recipient(file).session;
 // "Design from this": a document (pdf, svg) on the canvas becomes the basis of a new design - the designer gets the words and the path
 async function basedOn(path) {
   if (P.busy) return;
-  const to = P.ok.has(DEFAULT_SESSION) ? DEFAULT_SESSION : P.session;   // a design is the designer's job
+  const to = mainDesigner([...P.ok]) || P.session;   // a design is the designer's job
   if (!to) { P.note = tr("pick_to"); return paint(); }
   P.busy = true;
   paint();
@@ -1199,10 +1337,12 @@ async function basedOn(path) {
 // the start screen: a chat with the specialist of the chosen kind (preset) or chosen by hand, otherwise with the designer
 const home = () => P.home || !P.frames.length;
 function wanted() {
-  if (home()) return P.homeWho || (P.preset && P.preset.to) || DEFAULT_SESSION;
+  if (restoredChatTo) return restoredChatTo;
+  const kind = P.preset && P.preset.to;   // the presets name the designer by the old name: the main designer of this hub stands for it
+  if (home()) return P.homeWho || (kind && kind !== DEFAULT_SESSION ? kind : mainSession());
   if (P.pinned && P.pinned.focus === P.focus) return P.session;   // chosen by hand — keep it while the same design is open
   P.pinned = null;
-  return whoGets(P.focus && authorOf(P.focus), P.session, P.ok, DEFAULT_SESSION);   // the hub and its developer are not filled in on their own
+  return whoGets(P.focus && authorOf(P.focus), P.session, P.ok, mainSession());   // the hub and its developer are not filled in on their own
 }
 // who wrote the file when the live feed has no record: page back through the session history (/api/history), first those who named the file and the designer
 const looked = new Map();   // path → when we looked (once per 10 min)
@@ -1210,7 +1350,7 @@ async function ensureAuthor(file) {
   if (!file || recipient(file).how === "wrote" || recipient(file).how === "picked") return;
   if (Date.now() - (looked.get(file) || 0) < 600000) return;
   looked.set(file, Date.now());
-  const { near, far } = searchOrder(file, P.authors, [...P.ok], DEFAULT_SESSION);
+  const { near, far } = searchOrder(file, P.authors, [...P.ok], mainSession());
   const budget = { n: 24 };
   for (const [names, pages] of [[near, 6], [far, 2]]) {
     for (const name of names) {
@@ -1242,7 +1382,14 @@ function setSession(name) {
   P.session = name;
   P.items = [];
   P.rev = -1;
-  if (ui) { ui.input.set({ to: name }); ui.last.chat = ""; ui.last.queue = ""; pullChat(hub.snapshot() || {}); }
+  if (ui) {
+    ui.input.set({ to: name });
+    const text = ui.input.node.querySelector("textarea").value;
+    if (text) saveChatDraft(text);
+    ui.last.chat = "";
+    ui.last.queue = "";
+    pullChat(hub.snapshot() || {});
+  }
 }
 // designs by the hub's session feeds: on page events. The snapshot has no feeds (the page of an open session takes its own) — when the feed revision
 // of a session in the snapshot grows, we pull only the changed rows from the core (since); only what concerns HTML is kept. No timer
@@ -1382,7 +1529,19 @@ function build(root) {
   const title = el("span", "hd-title", "Hub Design");
   const homeBtn = button("hd-home", [logo, title], tr("home_title"), goHome);
   const closeLeft = button("hd-x", icon("close"), tr("close_chat"), () => app.toggleLeft());
-  top.append(homeBtn, closeLeft);
+  // "Exit Hub Design" is the first in the head of the chat: the way out is where the eye starts; "Hub Design" leads home from a design only
+  const exitB = button("hd-exit", tr("exit"), tr("exit_title", { name: P.session }), () => app.exit());
+  // on a phone the start screen folds the chat into the strip "Exit Hub Design" on top (the designs are the first screen);
+  // a tap on the strip or its chevron unfolds it, the same folds it again. On a wide screen the button is not shown
+  const fold = button("hd-fold", icon("chev"), tr("open_chat"), null);
+  top.append(exitB, homeBtn, closeLeft, fold);
+  const phone = matchMedia("(max-width:900px)");
+  top.addEventListener("click", (e) => {
+    if (!phone.matches || !home() || e.target.closest(".hd-exit")) return;
+    if (!e.target.closest(".hd-fold") && !wrap.classList.contains("fold")) return;
+    P.fold = !P.fold;
+    paint();
+  });
   const tabs = el("div", "hd-tabs");
   const tabChat = button("hd-tab", tr("tab_chat"), null, () => { P.tab = "chat"; paint(); });
   const tabComments = button("hd-tab", tr("tab_comments"), null, () => { P.tab = "comments"; paint(); });
@@ -1391,20 +1550,26 @@ function build(root) {
   const chat = el("div", "hd-chat");
   const list = el("div", "hd-comments");
   const card = el("div", "hd-card");
-  const lane = createLaneAsk({ hub, hubName: () => hubName((hub.snapshot() || {}).sessions) });   // "turn the edit lane on?" once
+  const lane = createLaneAsk({ hub });   // "turn the edit lane on?" once
   const need = createNeed({ hub, install }, "chat");   // no recipient in the hub — not silently into the void: the same banner
   const chips = el("div", "hd-chips");
+  const ownTransport = hub.capabilities?.composerTransport === 1 && hub.send;
   const input = hub.input({
     to: P.session, key: ID, placeholder: tr("placeholder"),
     prefix: (text) => { if (home()) return withStyle(withSave(newDesignPrefix() + text)); const b = batchText() || selText(); return withStyle(b ? b + "\n\n" + text : text); },   // the style line is the last line of the message
     // the owner's words with the canvas edits go to the design's lane; on the start screen (a new design) - to the designer as before
-    ...(hub.capabilities && hub.capabilities.composerTransport === 1 && hub.send
-      ? { send: (body) => hub.send(home() ? body : withLane(body, laneFile([...P.pins.filter((x) => x.state === "draft"), ...draftChanges(), ...draftDrawings()]))) } : {}),
+    ...(ownTransport ? { send: sendChatDraft } : {}),
     onSent: () => {
+      if (!ownTransport) saveChatDraft(chatField.value);
       if (P.style) attachStyle(null);
       if (home()) P.openNew = { session: P.session, ts: Date.now() / 1000 };   // on the start screen they wrote — this is a task for a new design
       else if (drafts() > 0) markSent();
     },
+  });
+  const chatField = input.node.querySelector("textarea");
+  chatField.addEventListener("input", () => {
+    chatRevision++;
+    saveChatDraft(chatField.value);
   });
   // hold Space in an empty field would start a voice recording (push-to-talk of the hub); here a space is a space, voice is the microphone button
   input.node.addEventListener("keydown", (e) => { if (e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation(); });
@@ -1415,11 +1580,15 @@ function build(root) {
   const who = el("select", "hd-who");
   who.title = tr("who_title");
   who.addEventListener("change", () => {
+    restoredChatTo = "";
     if (home()) P.homeWho = who.value; else P.pinned = { focus: P.focus };
     setSession(who.value);
     paint();
   });
   const note = el("div", "hd-note");
+  const sendStatus = el("span", "hd-hint hd-send-status");
+  sendStatus.setAttribute("role", "status");
+  sendStatus.hidden = true;
   // a wide secondary button under the input window: the palette and the label (the chosen style's name once there is one)
   // with a style chosen a small x on its right end detaches it (the click does not open the picker)
   const styleOpen = button("btn hd-style", [icon("palette"), el("span", "hd-style-t", ts("btn"))], ts("btn_title"), () => (st.node.hidden ? st.open() : st.close()));   // the second press closes the open window
@@ -1437,7 +1606,7 @@ function build(root) {
   const styleBtn = el("div", "hd-style-w");
   styleBtn.append(styleOpen, styleX);
   styleBtn.hidden = !st.shown();
-  foot.append(icon("gear"), who);
+  foot.append(icon("gear"), who, sendStatus);
   card.append(lane.node, need.node, chips, strip, input.node, foot, note);
   left.append(top, tabs, chat, list, card, styleBtn);
 
@@ -1457,17 +1626,17 @@ function build(root) {
     hub, alive: () => P.alive === true, fileUrl: (path) => app.fileUrl(abs(path), { raw: true }), dirs: dirsNow, tasks: () => P.tasks, files: () => dashboardFiles(P.authors, [...P.frames.map((f) => f.path), ...Object.keys(P.opened)], (hub.snapshot()?.sessions || []).map((x) => x.cwd), { registry: P.registry, skip: (n) => P.hubs.has(n), who: (path) => recipient(path).session, time: (path) => P.times[abs(path)] || 0 }),
     fileState, mine: () => new Set(P.frames.map((f) => f.path)), open: (path) => openChecked(path, true, true), openPath: (path) => openChecked(path, true, true),
     preset: (p) => startPreset(p), lacking: lackNow, install, peers: () => P.peers, peerShot, organize: local() ? organize : null,
+    load: () => P.load, retry: retryLoad,
   });
-  const exitB = button("hd-exit", tr("exit"), tr("exit_title", { name: P.session }), () => app.exit());
-  right.append(cv.node, props, dash.node, st.node, exitB);
+  right.append(cv.node, props, dash.node, st.node);
 
   wrap.append(left, right);
   root.replaceChildren(wrap);
-  return { root, wrap, left, closeLeft, closeProps, pheadTitle, right, exitB, title, homeBtn, tabChat, tabComments, tabPlus, chat, list, need, lane, chips, strip, input, who, note, st, styleBtn, cv, props, tw, pbody, dash, last: { lang: currentLang() } };
+  return { root, wrap, left, closeLeft, fold, closeProps, pheadTitle, right, exitB, title, homeBtn, tabChat, tabComments, tabPlus, chat, list, need, lane, chips, strip, input, who, note, sendStatus, st, styleBtn, cv, props, tw, pbody, dash, last: { lang: currentLang() } };
 }
 
 function render(root, snap) {
-  if (!ui || ui.root !== root) { ui = build(root); load(); fromAddress(); ping(); }
+  if (!ui || ui.root !== root) { ui = build(root); load(); loadChatDraft(); fromAddress(); ping(); }
   ui.snap = snap;
   pullChat(snap);
   paint();
@@ -1512,18 +1681,25 @@ function paint() {
   setHidden(ui.list, P.tab !== "comments");
   setText(ui.note, P.note);
   setHidden(ui.note, !P.note);
+  paintChatStatus();
   ui.cv.paint();
   ui.lane.paint(snap);
   ui.need.paint(lackNow().filter((n) => n.name === P.session && !(home() && n.need === "required")));   // on the start screen the dashboard shows the required one itself
   setHidden(ui.dash.node, !home());
+  setHidden(ui.homeBtn, home());   // on the start screen its crumbs say "Hub Design" already
   if (home()) ui.dash.paint();
   // the chat panel can be closed (✕), but not on the start screen: the dashboard has no other way back to the chat
   ui.wrap.classList.toggle("no-left", !P.leftOpen && !home());
+  ui.wrap.classList.toggle("home", home());
+  ui.wrap.classList.toggle("fold", P.fold && home());
+  ui.fold.setAttribute("aria-expanded", String(!P.fold));
+  ui.fold.title = tr(P.fold ? "open_chat" : "close_chat");
 
   // to whom: the hub's agents and sessions, the designer first
   const names = (snap.sessions || []).filter((s) => s.kind !== "hub" && s.role !== "executor").map((s) => s.name);
   if (!names.includes(P.session)) names.unshift(P.session);
-  names.sort((a, b) => (a === DEFAULT_SESSION ? -1 : b === DEFAULT_SESSION ? 1 : 0));
+  const lead = mainSession();
+  names.sort((a, b) => (a === lead ? -1 : b === lead ? 1 : 0));
   const whoSig = names.join("|") + "#" + P.session;
   if (ui.last.who !== whoSig) {
     ui.last.who = whoSig;
@@ -1546,6 +1722,7 @@ function dropStub() {
 
 // a preset on the start screen: the chat goes to the specialist of the kind, the input gets the stub "new <kind>: …", the cursor in the input
 function startPreset(p) {
+  restoredChatTo = "";
   P.preset = p;
   P.homeWho = null;
   P.tab = "chat";
